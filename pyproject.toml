@@ -4,6 +4,13 @@ version = "0.1.0"
 requires-python = "==3.12.*"
 dependencies = ["torch==2.7.1", "torchvision==0.22.1", "numpy==2.2.6", "pillow==11.2.1", "tqdm==4.67.1"]
 
+[project.optional-dependencies]
+tensorrt = [
+    "torch-tensorrt==2.7.0+cu128",
+    "tensorrt==10.9.0.34",
+    "tensorrt-cu12-libs==10.9.0.34",
+]
+
 [tool.uv]
 package = false
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
@@ -13,8 +20,15 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 # Use the x86_64 wheel explicitly to preserve its dependency metadata.
 torch = { url = "https://download.pytorch.org/whl/cu128/torch-2.7.1%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { index = "pytorch-cu128" }
+torch-tensorrt = { index = "pytorch-cu128" }
+tensorrt-cu12-libs = { index = "nvidia" }
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
 explicit = true
