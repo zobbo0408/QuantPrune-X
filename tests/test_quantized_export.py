@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quantization.checkpoint_export import (
     Layout,
+    load_int8_checkpoint,
     load_quantized_checkpoint,
     save_quantized_checkpoint,
 )
@@ -220,3 +221,72 @@ class QuantizedExportTest(unittest.TestCase):
                         positions[: weights.numel()], weights.ne(0).tolist()
                     )
                 self._assert_state_equal(quantized.state_dict(), restored["state_dict"])
+
+    def test_int8_round_trip_preserves_codes_scale_and_bias(self):
+        model = nn.Linear(5, 2, dtype=torch.float64)
+        codes = torch.tensor([[-127, 0, 0, 0, 0], [0, 0, 1, -2, 127]], dtype=torch.int8)
+        scale = 0.125
+        with torch.no_grad():
+            model.weight.copy_(codes.double() * scale)
+        quantized, metadata = quantize(model, 8)
+        state = model.state_dict()
+        expected_bias = {"bias": state["bias"]}
+        expected_state = {"weight": state["weight"].float(), **expected_bias}
+
+        for layout in Layout:
+            with self.subTest(layout=layout):
+                with tempfile.TemporaryDirectory() as directory:
+                    output = Path(directory) / "model.pt"
+                    save_quantized_checkpoint(
+                        output, quantized, metadata, layout=layout
+                    )
+                    # Exercise a non-CPU default device without requiring a GPU.
+                    with torch.device("meta"):
+                        decoded = load_int8_checkpoint(output)
+                        restored = load_quantized_checkpoint(output)
+
+                self._assert_state_equal(
+                    {"weight": codes},
+                    {name: weight.codes for name, weight in decoded.weights.items()},
+                )
+                self.assertEqual(decoded.weights["weight"].scale, scale)
+                self._assert_state_equal(expected_bias, decoded.state_dict)
+                self._assert_state_equal(expected_state, restored["state_dict"])
+
+    def test_sparse_int8_rejects_corrupt_weights(self):
+        model = nn.Linear(9, 1)
+        with torch.no_grad():
+            model.weight.zero_()
+            model.weight[0, 0] = 1.0
+            model.weight[0, -1] = -1.0
+        quantized, metadata = quantize(model, 8)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "model.pt"
+            save_quantized_checkpoint(output, quantized, metadata, layout=Layout.SPARSE)
+            payload = torch.load(output, map_location="cpu", weights_only=True)
+            corruptions = {
+                "short bitmap": (
+                    "bitmap",
+                    torch.tensor([1], dtype=torch.uint8),
+                    "expected length",
+                ),
+                "set padding bit": (
+                    "bitmap",
+                    torch.tensor([1, 3], dtype=torch.uint8),
+                    "padding bits",
+                ),
+                "missing code": (
+                    "values",
+                    torch.tensor([127], dtype=torch.int8),
+                    "value count",
+                ),
+                "zero scale": ("scale", 0.0, "finite positive number"),
+                "NaN scale": ("scale", float("nan"), "finite positive number"),
+            }
+            for case, (field, replacement, message) in corruptions.items():
+                with self.subTest(case=case):
+                    corrupt = copy.deepcopy(payload)
+                    corrupt["packed_weights"]["weight"][field] = replacement
+                    torch.save(corrupt, output)
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_int8_checkpoint(output)
