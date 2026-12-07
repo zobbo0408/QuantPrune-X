@@ -17,11 +17,18 @@ from data.cifar10 import MEAN, STD
 from models.alexnet import AlexNet
 
 from .checkpoint_export import Int8Checkpoint, Int8Weight, load_int8_checkpoint
+from .tensorrt_engine import EngineSpec
 from .tensorrt_qdq import INT8_MAX, INT8_MIN, int8_qdq_inputs
 
 CALIBRATION_SEED = 0
 CALIBRATION_SAMPLES = 512
 CALIBRATION_BATCH_SIZE = 32
+ALEXNET_ENGINE = EngineSpec(
+    model_name="alexnet",
+    input_name="x",
+    input_shape=(1, 3, 32, 32),
+    output_shape=(1, 10),
+)
 
 
 class _QDQAffine(nn.Module):
@@ -187,3 +194,15 @@ def prepare_alexnet(
 
     _save_calibration(Path(calibration_path), indices, scales)
     return model.eval()
+
+
+def prepare_alexnet_for_engine(
+    checkpoint_path: Path, data_root: Path, calibration_path: Path
+) -> tuple[AlexNet, dict[str, str]]:
+    model = prepare_alexnet(checkpoint_path, data_root, calibration_path)
+    layer_kinds = {
+        name: "Conv2d" if isinstance(layer, _QDQConv2d) else "Linear"
+        for name, layer in model.named_modules()
+        if isinstance(layer, (_QDQConv2d, _QDQLinear))
+    }
+    return model, layer_kinds

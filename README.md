@@ -4,12 +4,25 @@
 
 ## 설치와 실행
 
+### 설치
+
 Linux x86_64, Python 3.12.3과 시스템에 설치된 `uv`를 사용합니다.
 CPU와 CUDA 평가를 지원하며 가상환경은 루트 `.venv/`입니다.
 
 ```bash
 uv python install 3.12.3
 uv sync --locked
+```
+
+TensorRT INT8 추론은 CUDA 12를 사용합니다. 아래 명령은 CUDA 12.8 빌드(`cu128`)의 PyTorch와 Torch-TensorRT를 설치하며, 실행에는 이 빌드와 호환되는 NVIDIA 드라이버가 필요합니다.
+
+```bash
+uv sync --locked --extra tensorrt
+```
+
+### 실험
+
+```bash
 uv run --locked python src/prepare_checkpoints.py --model all
 
 uv run --locked python src/evaluate.py \
@@ -33,6 +46,25 @@ PYTHONPATH=src uv run --locked python -B -m unittest discover -s tests -v
 ```
 
 모델별 JSON·CSV와 통합 CSV를 저장합니다. INT8·INT4는 fake quantization 평가이며 실제 정수 연산의 속도나 모델 크기 절감을 측정하지 않습니다.
+
+### INT 추론
+
+아래 예시는 v2 sparse INT8 체크포인트와 CIFAR-10 학습 데이터로 TensorRT 엔진을 빌드하고, 32×32 이미지 한 장을 분류합니다.
+
+```bash
+mkdir -p artifacts/tensorrt
+uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py build \
+  --checkpoint path/to/alexnet-sparse-int8.pt \
+  --data-dir datasets/cifar10 \
+  --output artifacts/tensorrt/alexnet-int8 \
+  > artifacts/tensorrt/alexnet-int8-build.log 2>&1
+
+uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py run \
+  --engine-dir artifacts/tensorrt/alexnet-int8 \
+  --image path/to/cifar10-32x32.png \
+  --output artifacts/tensorrt/prediction.json \
+  > artifacts/tensorrt/alexnet-int8-run.log 2>&1
+```
 
 ## 구성과 검증
 
