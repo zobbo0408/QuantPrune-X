@@ -177,6 +177,26 @@ def _save_calibration(path: Path, indices: list[int], scales: dict[str, float]) 
             temporary.unlink(missing_ok=True)
 
 
+def _apply_qdq(model: AlexNet, checkpoint: Int8Checkpoint, scales: object) -> AlexNet:
+    layers = {
+        name: layer
+        for name, layer in model.named_modules()
+        if isinstance(layer, (nn.Conv2d, nn.Linear))
+    }
+    if not isinstance(scales, dict) or scales.keys() != layers.keys():
+        raise ValueError("activation scales must match the AlexNet Conv and Linear layers")
+
+    max_scale = torch.finfo(torch.float32).max
+    for name, layer in layers.items():
+        scale = scales[name]
+        if type(scale) not in (int, float) or not 0 < scale <= max_scale:
+            raise ValueError(f"invalid activation scale for {name}")
+        layer_type = _QDQConv2d if isinstance(layer, nn.Conv2d) else _QDQLinear
+        weight = checkpoint.weights[f"{name}.weight"]
+        model.set_submodule(name, layer_type(layer, weight, float(scale)))
+    return model.eval()
+
+
 def prepare_alexnet(
     checkpoint_path: str | Path, data_root: str | Path, calibration_path: str | Path
 ) -> AlexNet:
@@ -186,14 +206,9 @@ def prepare_alexnet(
     loader, indices = _calibration_loader(data_root)
     scales = _calibrate_activations(model, loader)
 
-    for name, scale in scales.items():
-        layer = model.get_submodule(name)
-        layer_type = _QDQConv2d if isinstance(layer, nn.Conv2d) else _QDQLinear
-        weight = checkpoint.weights[f"{name}.weight"]
-        model.set_submodule(name, layer_type(layer, weight, scale))
-
+    model = _apply_qdq(model, checkpoint, scales)
     _save_calibration(Path(calibration_path), indices, scales)
-    return model.eval()
+    return model
 
 
 def prepare_alexnet_for_engine(
@@ -206,3 +221,13 @@ def prepare_alexnet_for_engine(
         if isinstance(layer, (_QDQConv2d, _QDQLinear))
     }
     return model, layer_kinds
+
+
+def prepare_alexnet_reference(checkpoint_path: str | Path, calibration: bytes) -> AlexNet:
+    """Recreate the PyTorch Q/DQ model from the engine's saved calibration."""
+    record = json.loads(calibration)
+    if not isinstance(record, dict):
+        raise ValueError("invalid calibration record")
+    checkpoint = load_int8_checkpoint(checkpoint_path)
+    model = _load_calibration_model(checkpoint)
+    return _apply_qdq(model, checkpoint, record.get("activation_scales"))

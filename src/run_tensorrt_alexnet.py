@@ -1,4 +1,4 @@
-"""Build or run a fixed-shape AlexNet TensorRT INT8 engine."""
+"""Build, run, or evaluate a fixed-shape AlexNet TensorRT INT8 engine."""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ import torch
 from torchvision import transforms
 
 from data.cifar10 import MEAN, STD
+from evaluation.tensorrt_accuracy import evaluate_alexnet
 from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_for_engine
 from quantization.tensorrt_engine import build_engine, load_engine
 
@@ -30,16 +31,16 @@ def run(directory: Path, image: Path) -> dict:
     return {"prediction": logits.argmax().item(), "logits": logits.tolist()}
 
 
-def _save_prediction(path: Path, result: dict) -> None:
+def _save_json(path: Path, result: dict) -> None:
     contents = json.dumps(result, indent=2, allow_nan=False) + "\n"
     with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
-        prediction = Path(temporary) / "prediction.json"
-        prediction.write_text(contents, encoding="utf-8")
+        result_file = Path(temporary) / "result.json"
+        result_file.write_text(contents, encoding="utf-8")
         # Publish the complete result without overwriting an existing file.
-        path.hardlink_to(prediction)
+        path.hardlink_to(result_file)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser(
@@ -56,7 +57,14 @@ def main():
     inference.add_argument("--engine-dir", type=Path, required=True)
     inference.add_argument("--image", type=Path, required=True)
     inference.add_argument("--output", type=Path, required=True, help="new JSON result file")
-    args = parser.parse_args()
+    evaluation = commands.add_parser(
+        "evaluate", help="compare TensorRT INT8 and PyTorch Q/DQ on CIFAR-10"
+    )
+    evaluation.add_argument("--checkpoint", type=Path, required=True)
+    evaluation.add_argument("--engine-dir", type=Path, required=True)
+    evaluation.add_argument("--data-dir", type=Path, required=True)
+    evaluation.add_argument("--output", type=Path, required=True, help="new JSON report file")
+    args = parser.parse_args(argv)
 
     try:
         if args.command == "build":
@@ -67,9 +75,15 @@ def main():
                 spec=ALEXNET_ENGINE,
                 prepare_model=prepare_alexnet_for_engine,
             )
-        else:
+        elif args.command == "run":
             result = run(args.engine_dir, args.image)
-            _save_prediction(args.output, result)
+            _save_json(args.output, result)
+        else:
+            if args.output.exists() or args.output.is_symlink():
+                raise FileExistsError(f"report already exists: {args.output}")
+            report = evaluate_alexnet(args.checkpoint, args.engine_dir, args.data_dir)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            _save_json(args.output, report)
     except (ImportError, OSError, ValueError, RuntimeError, AssertionError) as error:
         parser.exit(1, f"{error}\n")
 

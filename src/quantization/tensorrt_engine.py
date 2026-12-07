@@ -25,6 +25,13 @@ class EngineSpec:
     output_shape: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class EngineBundle:
+    module: torch.nn.Module
+    metadata: dict
+    calibration: bytes
+
+
 def _environment() -> dict:
     import tensorrt
     import torch_tensorrt
@@ -74,18 +81,33 @@ def _deserialize(plan: bytes, spec: EngineSpec):
     return module
 
 
-def load_engine(directory: Path, *, spec: EngineSpec):
-    """Verify the local bundle and return its CUDA TensorRT module."""
+def load_engine_bundle(
+    directory: Path, *, spec: EngineSpec, checkpoint_sha256: str | None = None
+) -> EngineBundle:
+    """Return the engine and the calibration bytes verified against its metadata."""
     _require_cuda()
     metadata = json.loads((directory / "metadata.json").read_text())
-    if metadata["environment"] != _environment():
+    if not isinstance(metadata, dict):
+        raise ValueError("invalid engine metadata")
+    if (
+        checkpoint_sha256 is not None
+        and metadata.get("checkpoint_sha256") != checkpoint_sha256
+    ):
+        raise ValueError("checkpoint SHA-256 mismatch")
+    if metadata.get("environment") != _environment():
         raise ValueError("engine environment changed; build a new engine bundle")
-    if metadata["calibration_sha256"] != sha256(directory / "calibration.json"):
+    calibration = (directory / "calibration.json").read_bytes()
+    if metadata.get("calibration_sha256") != hashlib.sha256(calibration).hexdigest():
         raise ValueError("calibration SHA-256 mismatch")
     plan = (directory / f"{spec.model_name}.engine").read_bytes()
-    if metadata["engine_sha256"] != hashlib.sha256(plan).hexdigest():
+    if metadata.get("engine_sha256") != hashlib.sha256(plan).hexdigest():
         raise ValueError("engine SHA-256 mismatch")
-    return _deserialize(plan, spec)
+    return EngineBundle(_deserialize(plan, spec), metadata, calibration)
+
+
+def load_engine(directory: Path, *, spec: EngineSpec):
+    """Verify the local bundle and return its CUDA TensorRT module."""
+    return load_engine_bundle(directory, spec=spec).module
 
 
 def _is_affine_kernel(layer: dict, kind: str) -> bool:

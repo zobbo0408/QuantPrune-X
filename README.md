@@ -66,6 +66,17 @@ uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py run \
   > artifacts/tensorrt/alexnet-int8-run.log 2>&1
 ```
 
+같은 체크포인트로 고정 스케일 PyTorch Q/DQ와 TensorRT INT8을 비교합니다. 두 경로의 CIFAR-10 테스트셋 10,000개를 batch size 1로 평가합니다.
+
+```bash
+uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py evaluate \
+  --checkpoint path/to/alexnet-sparse-int8.pt \
+  --engine-dir artifacts/tensorrt/alexnet-int8 \
+  --data-dir datasets/cifar10 \
+  --output artifacts/tensorrt/alexnet-int8-accuracy.json \
+  > artifacts/tensorrt/alexnet-int8-evaluate.log 2>&1
+```
+
 ## 구성과 검증
 
 - [베이스라인 구성](docs/baseline.md): 환경, 체크포인트 준비, 옵션, 지표와 출력
