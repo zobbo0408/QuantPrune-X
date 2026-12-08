@@ -1,4 +1,5 @@
 """Device selection, deterministic seeds and evaluation provenance."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 from importlib.metadata import version
@@ -24,6 +25,19 @@ def resolve_device(requested):
             raise ValueError(f'CUDA device index is unavailable: {index}')
         return torch.device('cuda', index)
     return torch.device('cpu')
+
+
+@contextmanager
+def tf32_disabled():
+    cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    try:
+        torch.backends.cudnn.allow_tf32 = False
+        torch.backends.cuda.matmul.allow_tf32 = False
+        yield
+    finally:
+        torch.backends.cudnn.allow_tf32 = cudnn_tf32
+        torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
 
 
 def seed_everything(seed):

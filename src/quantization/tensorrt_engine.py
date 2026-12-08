@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import tempfile
+from time import perf_counter
 
 import torch
 
@@ -187,7 +188,12 @@ def _build_bundle(
 
     generator = torch.Generator().manual_seed(0)
     example = torch.randn(spec.input_shape, dtype=torch.float32, generator=generator).cuda()
-    plan = compile_int8_engine(model.cuda(), example, directory / "timing.cache")
+    model = model.cuda()
+    torch.cuda.synchronize(example.device)
+    started = perf_counter()
+    plan = compile_int8_engine(model, example, directory / "timing.cache")
+    torch.cuda.synchronize(example.device)
+    compile_ms = (perf_counter() - started) * 1000
     in_memory = _deserialize(plan, spec)
     inspection = json.loads(in_memory.get_layer_info())
     layers = _layer_report(layer_kinds, inspection)
@@ -202,6 +208,7 @@ def _build_bundle(
         "checkpoint_sha256": checkpoint_hash,
         "calibration_sha256": sha256(calibration),
         "engine_sha256": hashlib.sha256(plan).hexdigest(),
+        "compile_ms": compile_ms,
         "environment": _environment(),
     })
 

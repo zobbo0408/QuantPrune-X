@@ -77,6 +77,18 @@ uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py evaluate \
   > artifacts/tensorrt/alexnet-int8-evaluate.log 2>&1
 ```
 
+같은 엔진으로 두 추론 경로의 GPU 성능을 비교하려면 `benchmark`를 사용합니다. `--accuracy-report`로 정확도 결과를 제공하면 해당 내용을 성능 보고서에 함께 기록합니다.
+
+```bash
+uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py benchmark \
+  --checkpoint path/to/alexnet-sparse-int8.pt \
+  --engine-dir artifacts/tensorrt/alexnet-int8 \
+  --data-dir datasets/cifar10 \
+  --accuracy-report artifacts/tensorrt/alexnet-int8-accuracy.json \
+  --output artifacts/tensorrt/alexnet-int8-benchmark.json \
+  > artifacts/tensorrt/alexnet-int8-benchmark.log 2>&1
+```
+
 ## 구성과 검증
 
 - [베이스라인 구성](docs/baseline.md): 환경, 체크포인트 준비, 옵션, 지표와 출력

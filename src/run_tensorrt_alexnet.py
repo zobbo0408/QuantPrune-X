@@ -1,4 +1,4 @@
-"""Build, run, or evaluate a fixed-shape AlexNet TensorRT INT8 engine."""
+"""Build, run, evaluate, or benchmark a fixed-shape AlexNet TensorRT INT8 engine."""
 
 import argparse
 import json
@@ -11,8 +11,9 @@ from torchvision import transforms
 
 from data.cifar10 import MEAN, STD
 from evaluation.tensorrt_accuracy import evaluate_alexnet
+from evaluation.tensorrt_benchmark import benchmark_alexnet
 from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_for_engine
-from quantization.tensorrt_engine import build_engine, load_engine
+from quantization.tensorrt_engine import ARTIFACT_ROOT, build_engine, load_engine
 
 
 def image_input(path: Path) -> torch.Tensor:
@@ -60,10 +61,17 @@ def main(argv=None):
     evaluation = commands.add_parser(
         "evaluate", help="compare TensorRT INT8 and PyTorch Q/DQ on CIFAR-10"
     )
-    evaluation.add_argument("--checkpoint", type=Path, required=True)
-    evaluation.add_argument("--engine-dir", type=Path, required=True)
-    evaluation.add_argument("--data-dir", type=Path, required=True)
-    evaluation.add_argument("--output", type=Path, required=True, help="new JSON report file")
+    benchmark = commands.add_parser(
+        "benchmark", help="measure TensorRT INT8 and PyTorch Q/DQ GPU inference"
+    )
+    for command in (evaluation, benchmark):
+        command.add_argument("--checkpoint", type=Path, required=True)
+        command.add_argument("--engine-dir", type=Path, required=True)
+        command.add_argument("--data-dir", type=Path, required=True)
+        command.add_argument("--output", type=Path, required=True, help="new JSON report file")
+    benchmark.add_argument(
+        "--accuracy-report", type=Path, help="evaluate report for the same checkpoint and engine"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -81,7 +89,15 @@ def main(argv=None):
         else:
             if args.output.exists() or args.output.is_symlink():
                 raise FileExistsError(f"report already exists: {args.output}")
-            report = evaluate_alexnet(args.checkpoint, args.engine_dir, args.data_dir)
+            if args.command == "benchmark":
+                if ARTIFACT_ROOT.resolve() not in args.output.resolve().parents:
+                    raise ValueError(f"benchmark output must be under {ARTIFACT_ROOT}")
+                report = benchmark_alexnet(
+                    args.checkpoint, args.engine_dir, args.data_dir,
+                    accuracy_report=args.accuracy_report,
+                )
+            else:
+                report = evaluate_alexnet(args.checkpoint, args.engine_dir, args.data_dir)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             _save_json(args.output, report)
     except (ImportError, OSError, ValueError, RuntimeError, AssertionError) as error:

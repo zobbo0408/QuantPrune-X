@@ -10,23 +10,17 @@ from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_refere
 from quantization.tensorrt_engine import load_engine_bundle
 
 from .metrics import evaluate_model
+from .runtime import tf32_disabled
 
 CIFAR10_TEST_SAMPLES = 10_000
 TARGET_CLASS = 0
 METRICS = ("clean_accuracy", "asr_all", "asr_non_target")
 
 
-def _evaluate_reference(model, loader, device, *, progress):
-    cudnn_tf32 = torch.backends.cudnn.allow_tf32
-    matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
-    try:
-        # Match the engine build's TF32 setting for the floating-point Conv and Linear.
-        torch.backends.cudnn.allow_tf32 = False
-        torch.backends.cuda.matmul.allow_tf32 = False
-        return evaluate_model(model.to(device), loader, device, progress=progress)
-    finally:
-        torch.backends.cudnn.allow_tf32 = cudnn_tf32
-        torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
+def accuracy_differences_pp(results: dict) -> dict:
+    pytorch = results["pytorch_qdq"]
+    tensorrt = results["tensorrt_int8"]
+    return {metric: 100 * (tensorrt[metric] - pytorch[metric]) for metric in METRICS}
 
 
 def evaluate_alexnet(
@@ -48,9 +42,12 @@ def evaluate_alexnet(
         raise ValueError("checkpoint changed while loading the PyTorch reference")
 
     device = torch.device("cuda", torch.cuda.current_device())
-    pytorch = _evaluate_reference(reference, loader, device, progress=progress)
+    # Match the engine build's TF32 setting for the floating-point Conv and Linear.
+    with tf32_disabled():
+        pytorch = evaluate_model(reference.to(device), loader, device, progress=progress)
     del reference
     tensorrt = evaluate_model(bundle.module, loader, device, progress=progress)
+    results = {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt}
 
     return {
         "model": ALEXNET_ENGINE.model_name,
@@ -69,8 +66,6 @@ def evaluate_alexnet(
             "calibration_sha256": bundle.metadata["calibration_sha256"],
             "engine_sha256": bundle.metadata["engine_sha256"],
         },
-        "results": {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt},
-        "tensorrt_minus_pytorch_qdq_pp": {
-            metric: 100 * (tensorrt[metric] - pytorch[metric]) for metric in METRICS
-        },
+        "results": results,
+        "tensorrt_minus_pytorch_qdq_pp": accuracy_differences_pp(results),
     }

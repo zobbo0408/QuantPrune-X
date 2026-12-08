@@ -76,6 +76,7 @@ class TensorRTEngineBuildTest(unittest.TestCase):
                 patch.object(tensorrt_engine, "_require_cuda"),
                 patch.object(tensorrt_engine, "_deserialize", return_value=engine),
                 patch.object(torch.Tensor, "cuda", lambda tensor: tensor),
+                patch.object(torch.cuda, "synchronize"),
                 self.assertRaisesRegex(RuntimeError, r"stem \(FP32\), head \(unknown\)"),
             ):
                 tensorrt_engine.build_engine(
