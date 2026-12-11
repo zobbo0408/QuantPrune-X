@@ -10,8 +10,10 @@ import torch
 from torch.nn import functional as F
 
 from analysis.alexnet.common import (
+    ALEXNET_COMBINATIONS,
     ALEXNET_GROUPS,
     build_test_loader,
+    group_parameter_names,
     load_alexnet,
     materialize_intervention,
     select_masks,
@@ -75,13 +77,15 @@ def run(args: argparse.Namespace) -> tuple[Path, Path]:
     ).validate()
     transformed = apply_transforms(spec, fp32, default_operations())
     ones = {name: mask.new_ones(mask.shape) for name, mask in transformed.masks.items()}
-    masks_by_condition = {
-        "q_only": ones,
-        "full_mask": transformed.masks,
-        "restore_conv2": select_masks(
-            transformed.masks, ALEXNET_GROUPS["conv2"], mode="restore"
-        ),
-    }
+    masks_by_condition = {"q_only": ones, "full_mask": transformed.masks}
+    for group in args.restore_groups:
+        masks_by_condition[f"restore_{group}"] = select_masks(
+            transformed.masks, group_parameter_names(group), mode="restore"
+        )
+    for group in args.only_groups:
+        masks_by_condition[f"only_{group}"] = select_masks(
+            transformed.masks, group_parameter_names(group), mode="only"
+        )
     models = {}
     hook_storage = {}
     handles = []
@@ -211,6 +215,14 @@ def main() -> None:
     parser.add_argument("--order", choices=tuple(ORDER_MAP), default="Q→P")
     parser.add_argument("--bits", type=int, choices=(4, 8), default=8)
     parser.add_argument("--ratio", type=float, default=0.95)
+    parser.add_argument(
+        "--restore-groups", nargs="*",
+        choices=tuple(ALEXNET_GROUPS) + tuple(ALEXNET_COMBINATIONS), default=(),
+    )
+    parser.add_argument(
+        "--only-groups", nargs="*",
+        choices=tuple(ALEXNET_GROUPS) + tuple(ALEXNET_COMBINATIONS), default=(),
+    )
     parser.add_argument("--activation-batches", type=int, default=2)
     parser.add_argument("--max-batches", type=int, help="omit for full prediction diagnostics")
     parser.add_argument("--data-dir", type=Path, default=Path("datasets/cifar10"))
