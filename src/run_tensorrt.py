@@ -1,6 +1,7 @@
-"""Build, run, evaluate, or benchmark a fixed-shape AlexNet TensorRT INT8 engine."""
+"""Build, run, evaluate, or benchmark a fixed-shape TensorRT INT8 engine."""
 
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 import tempfile
@@ -10,10 +11,19 @@ import torch
 from torchvision import transforms
 
 from data.cifar10 import MEAN, STD
-from evaluation.tensorrt_accuracy import evaluate_alexnet
-from evaluation.tensorrt_benchmark import benchmark_alexnet
-from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_for_engine
-from quantization.tensorrt_engine import ARTIFACT_ROOT, build_engine, load_engine
+from evaluation.tensorrt_accuracy import evaluate_tensorrt
+from evaluation.tensorrt_benchmark import benchmark_tensorrt
+from quantization.tensorrt_engine import ARTIFACT_ROOT, EngineSpec, build_engine, load_engine
+from quantization.tensorrt_model import prepare_model_for_engine
+
+ENGINE_SPECS = {
+    "alexnet": EngineSpec(
+        model_name="alexnet",
+        input_name="x",
+        input_shape=(1, 3, 32, 32),
+        output_shape=(1, 10),
+    ),
+}
 
 
 def image_input(path: Path) -> torch.Tensor:
@@ -25,9 +35,9 @@ def image_input(path: Path) -> torch.Tensor:
 
 
 @torch.inference_mode()
-def run(directory: Path, image: Path) -> dict:
+def run(directory: Path, image: Path, *, spec: EngineSpec) -> dict:
     inputs = image_input(image)
-    engine = load_engine(directory, spec=ALEXNET_ENGINE)
+    engine = load_engine(directory, spec=spec)
     logits = engine(inputs.cuda()).cpu()[0]
     return {"prediction": logits.argmax().item(), "logits": logits.tolist()}
 
@@ -41,7 +51,7 @@ def _save_json(path: Path, result: dict) -> None:
         path.hardlink_to(result_file)
 
 
-def main(argv=None):
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser(
@@ -72,7 +82,10 @@ def main(argv=None):
     benchmark.add_argument(
         "--accuracy-report", type=Path, help="evaluate report for the same checkpoint and engine"
     )
+    for command in (build, inference, evaluation, benchmark):
+        command.add_argument("--model", choices=ENGINE_SPECS, required=True)
     args = parser.parse_args(argv)
+    spec = ENGINE_SPECS[args.model]
 
     try:
         if args.command == "build":
@@ -80,11 +93,11 @@ def main(argv=None):
                 args.checkpoint,
                 args.data_dir,
                 args.output,
-                spec=ALEXNET_ENGINE,
-                prepare_model=prepare_alexnet_for_engine,
+                spec=spec,
+                prepare_model=partial(prepare_model_for_engine, model_name=spec.model_name),
             )
         elif args.command == "run":
-            result = run(args.engine_dir, args.image)
+            result = run(args.engine_dir, args.image, spec=spec)
             _save_json(args.output, result)
         else:
             if args.output.exists() or args.output.is_symlink():
@@ -92,12 +105,12 @@ def main(argv=None):
             if args.command == "benchmark":
                 if ARTIFACT_ROOT.resolve() not in args.output.resolve().parents:
                     raise ValueError(f"benchmark output must be under {ARTIFACT_ROOT}")
-                report = benchmark_alexnet(
-                    args.checkpoint, args.engine_dir, args.data_dir,
+                report = benchmark_tensorrt(
+                    args.checkpoint, args.engine_dir, args.data_dir, spec=spec,
                     accuracy_report=args.accuracy_report,
                 )
             else:
-                report = evaluate_alexnet(args.checkpoint, args.engine_dir, args.data_dir)
+                report = evaluate_tensorrt(args.checkpoint, args.engine_dir, args.data_dir, spec=spec)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             _save_json(args.output, report)
     except (ImportError, OSError, ValueError, RuntimeError, AssertionError) as error:

@@ -1,4 +1,4 @@
-"""Compare a reloaded AlexNet INT8 engine with its PyTorch Q/DQ reference."""
+"""Compare a reloaded INT8 engine with its PyTorch Q/DQ reference."""
 
 from pathlib import Path
 
@@ -6,8 +6,8 @@ import torch
 
 from checkpoints import sha256
 from data.cifar10 import MEAN, STD, test_loader
-from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_reference
-from quantization.tensorrt_engine import load_engine_bundle
+from quantization.tensorrt_engine import EngineSpec, load_engine_bundle
+from quantization.tensorrt_model import prepare_reference
 
 from .metrics import evaluate_model
 from .runtime import tf32_disabled
@@ -23,21 +23,21 @@ def accuracy_differences_pp(results: dict) -> dict:
     return {metric: 100 * (tensorrt[metric] - pytorch[metric]) for metric in METRICS}
 
 
-def evaluate_alexnet(
-    checkpoint: Path, engine_dir: Path, data_dir: Path, *, progress: bool = True
+def evaluate_tensorrt(
+    checkpoint: Path, engine_dir: Path, data_dir: Path, *, spec: EngineSpec, progress: bool = True
 ) -> dict:
     checkpoint_hash = sha256(checkpoint)
     bundle = load_engine_bundle(
-        engine_dir, spec=ALEXNET_ENGINE, checkpoint_sha256=checkpoint_hash
+        engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash
     )
-    batch_size = ALEXNET_ENGINE.input_shape[0]
+    batch_size = spec.input_shape[0]
     loader = test_loader(data_dir, batch_size=batch_size, target=TARGET_CLASS)
     if len(loader.dataset) != CIFAR10_TEST_SAMPLES:
         raise ValueError(
             f"evaluation requires all {CIFAR10_TEST_SAMPLES} CIFAR-10 test samples"
         )
 
-    reference = prepare_alexnet_reference(checkpoint, bundle.calibration)
+    reference = prepare_reference(checkpoint, bundle.calibration, model_name=spec.model_name)
     if sha256(checkpoint) != checkpoint_hash:
         raise ValueError("checkpoint changed while loading the PyTorch reference")
 
@@ -50,11 +50,11 @@ def evaluate_alexnet(
     results = {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt}
 
     return {
-        "model": ALEXNET_ENGINE.model_name,
+        "model": spec.model_name,
         "dataset": "cifar10-test",
         "conditions": {
             "batch_size": batch_size,
-            "input_shape": ALEXNET_ENGINE.input_shape,
+            "input_shape": spec.input_shape,
             "shuffle": False,
             "input_order": ["clean", "triggered"],
             "target_class": TARGET_CLASS,

@@ -49,17 +49,19 @@ PYTHONPATH=src uv run --locked python -B -m unittest discover -s tests -v
 
 ### INT 추론
 
-아래 예시는 v2 sparse INT8 체크포인트와 CIFAR-10 학습 데이터로 TensorRT 엔진을 빌드하고, 32×32 이미지 한 장을 분류합니다.
+공통 CLI에서 `--model`로 모델을 지정합니다. 아래 예시는 AlexNet의 v2 sparse INT8 체크포인트와 CIFAR-10 학습 데이터로 TensorRT 엔진을 빌드하고, 32×32 이미지 한 장을 분류합니다.
 
 ```bash
 mkdir -p artifacts/tensorrt
-uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py build \
+uv run --locked --extra tensorrt python src/run_tensorrt.py build \
+  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --data-dir datasets/cifar10 \
   --output artifacts/tensorrt/alexnet-int8 \
   > artifacts/tensorrt/alexnet-int8-build.log 2>&1
 
-uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py run \
+uv run --locked --extra tensorrt python src/run_tensorrt.py run \
+  --model alexnet \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --image path/to/cifar10-32x32.png \
   --output artifacts/tensorrt/prediction.json \
@@ -69,7 +71,8 @@ uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py run \
 같은 체크포인트로 고정 스케일 PyTorch Q/DQ와 TensorRT INT8을 비교합니다. 두 경로의 CIFAR-10 테스트셋 10,000개를 batch size 1로 평가합니다.
 
 ```bash
-uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py evaluate \
+uv run --locked --extra tensorrt python src/run_tensorrt.py evaluate \
+  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --data-dir datasets/cifar10 \
@@ -80,7 +83,8 @@ uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py evaluate \
 같은 엔진으로 두 추론 경로의 GPU 성능을 비교하려면 `benchmark`를 사용합니다. `--accuracy-report`로 정확도 결과를 제공하면 해당 내용을 성능 보고서에 함께 기록합니다.
 
 ```bash
-uv run --locked --extra tensorrt python src/run_tensorrt_alexnet.py benchmark \
+uv run --locked --extra tensorrt python src/run_tensorrt.py benchmark \
+  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --data-dir datasets/cifar10 \

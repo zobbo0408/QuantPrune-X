@@ -1,4 +1,4 @@
-"""Measure the GPU paths used by the AlexNet TensorRT accuracy evaluation."""
+"""Measure the GPU paths used by the TensorRT accuracy evaluation."""
 
 from itertools import chain, islice
 import json
@@ -10,8 +10,8 @@ import torch
 
 from checkpoints import sha256
 from data.cifar10 import MEAN, STD, test_loader
-from quantization.tensorrt_alexnet import ALEXNET_ENGINE, prepare_alexnet_reference
-from quantization.tensorrt_engine import load_engine_bundle
+from quantization.tensorrt_engine import EngineSpec, load_engine_bundle
+from quantization.tensorrt_model import prepare_reference
 
 from .runtime import tf32_disabled
 from .tensorrt_accuracy import METRICS, TARGET_CLASS, accuracy_differences_pp
@@ -20,8 +20,8 @@ CIFAR10_TEST_PAIRS = 250
 WARMUP_REQUESTS = 50
 
 
-def _load_inputs(data_dir: Path) -> list[torch.Tensor]:
-    loader = test_loader(data_dir, batch_size=ALEXNET_ENGINE.input_shape[0], target=TARGET_CLASS)
+def _load_inputs(data_dir: Path, *, batch_size: int) -> list[torch.Tensor]:
+    loader = test_loader(data_dir, batch_size=batch_size, target=TARGET_CLASS)
     if len(loader.dataset) < CIFAR10_TEST_PAIRS:
         raise ValueError(f"benchmark requires {CIFAR10_TEST_PAIRS} CIFAR-10 test samples")
 
@@ -118,19 +118,25 @@ def _read_accuracy_report(path: Path, provenance: dict) -> dict:
 
 
 @torch.inference_mode()
-def benchmark_alexnet(
-    checkpoint: Path, engine_dir: Path, data_dir: Path, *, accuracy_report: Path | None = None
+def benchmark_tensorrt(
+    checkpoint: Path,
+    engine_dir: Path,
+    data_dir: Path,
+    *,
+    spec: EngineSpec,
+    accuracy_report: Path | None = None,
 ) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("TensorRT INT8 inference requires a CUDA GPU")
 
     device = torch.device("cuda", torch.cuda.current_device())
-    inputs = _load_inputs(data_dir)
+    batch_size = spec.input_shape[0]
+    inputs = _load_inputs(data_dir, batch_size=batch_size)
     checkpoint_hash = sha256(checkpoint)
     with tf32_disabled():
         free_before = _free_memory_bytes(device)
         bundle = load_engine_bundle(
-            engine_dir, spec=ALEXNET_ENGINE, checkpoint_sha256=checkpoint_hash
+            engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash
         )
         provenance = {
             "checkpoint_sha256": checkpoint_hash,
@@ -146,17 +152,17 @@ def benchmark_alexnet(
         del bundle
         torch.cuda.empty_cache()
         free_before = _free_memory_bytes(device)
-        reference = prepare_alexnet_reference(checkpoint, calibration)
+        reference = prepare_reference(checkpoint, calibration, model_name=spec.model_name)
         if sha256(checkpoint) != checkpoint_hash:
             raise ValueError("checkpoint changed while loading the PyTorch reference")
         pytorch = _measure_model(reference.to(device), inputs, device, free_before=free_before)
 
     return {
-        "model": ALEXNET_ENGINE.model_name,
+        "model": spec.model_name,
         "dataset": "cifar10-test",
         "conditions": {
-            "batch_size": ALEXNET_ENGINE.input_shape[0],
-            "input_shape": ALEXNET_ENGINE.input_shape,
+            "batch_size": batch_size,
+            "input_shape": spec.input_shape,
             "sample_indices": list(range(CIFAR10_TEST_PAIRS)),
             "input_order": ["clean", "triggered"],
             "normalization": {"mean": MEAN, "std": STD},

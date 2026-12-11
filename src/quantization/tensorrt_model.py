@@ -1,4 +1,4 @@
-"""Prepare a CIFAR-10 AlexNet with explicit INT8 Q/DQ boundaries."""
+"""Prepare CIFAR-10 models with explicit INT8 Q/DQ boundaries."""
 
 from contextlib import ExitStack
 import json
@@ -14,21 +14,14 @@ from torchvision import transforms
 from torchvision.datasets import CIFAR10
 
 from data.cifar10 import MEAN, STD
-from models.alexnet import AlexNet
+from models.registry import create_model
 
 from .checkpoint_export import Int8Checkpoint, Int8Weight, load_int8_checkpoint
-from .tensorrt_engine import EngineSpec
 from .tensorrt_qdq import INT8_MAX, INT8_MIN, int8_qdq_inputs
 
 CALIBRATION_SEED = 0
 CALIBRATION_SAMPLES = 512
 CALIBRATION_BATCH_SIZE = 32
-ALEXNET_ENGINE = EngineSpec(
-    model_name="alexnet",
-    input_name="x",
-    input_shape=(1, 3, 32, 32),
-    output_shape=(1, 10),
-)
 
 
 class _QDQAffine(nn.Module):
@@ -66,25 +59,26 @@ class _QDQLinear(_QDQAffine):
         return F.linear(x, weight, self.bias)
 
 
-def _load_calibration_model(checkpoint: Int8Checkpoint) -> AlexNet:
-    if checkpoint.quantization.get("model", "alexnet") != "alexnet":
-        raise ValueError("expected a CIFAR-10 AlexNet checkpoint")
+def _load_calibration_model(checkpoint: Int8Checkpoint, model_name: str) -> nn.Module:
+    if checkpoint.quantization.get("model", model_name) != model_name:
+        raise ValueError(f"expected a CIFAR-10 {model_name} checkpoint")
 
     with torch.device("meta"):
-        model = AlexNet(num_classes=10)
+        model = create_model(model_name).float()
     expected_weights = {
         f"{name}.weight"
         for name, layer in model.named_modules()
         if isinstance(layer, (nn.Conv2d, nn.Linear))
     }
     if checkpoint.weights.keys() != expected_weights:
-        raise ValueError("packed weights must match the AlexNet Conv and Linear layers")
+        raise ValueError(f"packed weights must match the {model_name} Conv and Linear layers")
 
-    expected_state = model.state_dict().keys() - expected_weights
-    if checkpoint.state_dict.keys() != expected_state:
-        raise ValueError("remaining checkpoint state must match the AlexNet biases")
-    if any(tensor.dtype != torch.float32 for tensor in checkpoint.state_dict.values()):
-        raise ValueError("AlexNet biases must be FP32")
+    expected_state = model.state_dict()
+    if checkpoint.state_dict.keys() != expected_state.keys() - expected_weights:
+        raise ValueError(f"remaining checkpoint state must match the {model_name} model")
+    for name, tensor in checkpoint.state_dict.items():
+        if tensor.dtype != expected_state[name].dtype:
+            raise ValueError(f"unexpected checkpoint dtype for {name}")
 
     state = dict(checkpoint.state_dict)
     for name, weight in checkpoint.weights.items():
@@ -112,7 +106,7 @@ def _calibration_loader(data_root: str | Path) -> tuple[DataLoader, list[int]]:
 
 
 @torch.no_grad()
-def _calibrate_activations(model: AlexNet, loader: DataLoader) -> dict[str, float]:
+def _calibrate_activations(model: nn.Module, loader: DataLoader) -> dict[str, float]:
     maxima = {}
 
     def observe_input(name):
@@ -177,14 +171,14 @@ def _save_calibration(path: Path, indices: list[int], scales: dict[str, float]) 
             temporary.unlink(missing_ok=True)
 
 
-def _apply_qdq(model: AlexNet, checkpoint: Int8Checkpoint, scales: object) -> AlexNet:
+def _apply_qdq(model: nn.Module, checkpoint: Int8Checkpoint, scales: object) -> nn.Module:
     layers = {
         name: layer
         for name, layer in model.named_modules()
         if isinstance(layer, (nn.Conv2d, nn.Linear))
     }
     if not isinstance(scales, dict) or scales.keys() != layers.keys():
-        raise ValueError("activation scales must match the AlexNet Conv and Linear layers")
+        raise ValueError("activation scales must match the model's Conv and Linear layers")
 
     max_scale = torch.finfo(torch.float32).max
     for name, layer in layers.items():
@@ -197,12 +191,16 @@ def _apply_qdq(model: AlexNet, checkpoint: Int8Checkpoint, scales: object) -> Al
     return model.eval()
 
 
-def prepare_alexnet(
-    checkpoint_path: str | Path, data_root: str | Path, calibration_path: str | Path
-) -> AlexNet:
+def prepare_qdq_model(
+    checkpoint_path: str | Path,
+    data_root: str | Path,
+    calibration_path: str | Path,
+    *,
+    model_name: str,
+) -> nn.Module:
     """Calibrate on clean CIFAR-10 training images and return an exportable CPU model."""
     checkpoint = load_int8_checkpoint(checkpoint_path)
-    model = _load_calibration_model(checkpoint)
+    model = _load_calibration_model(checkpoint, model_name)
     loader, indices = _calibration_loader(data_root)
     scales = _calibrate_activations(model, loader)
 
@@ -211,10 +209,12 @@ def prepare_alexnet(
     return model
 
 
-def prepare_alexnet_for_engine(
-    checkpoint_path: Path, data_root: Path, calibration_path: Path
-) -> tuple[AlexNet, dict[str, str]]:
-    model = prepare_alexnet(checkpoint_path, data_root, calibration_path)
+def prepare_model_for_engine(
+    checkpoint_path: Path, data_root: Path, calibration_path: Path, *, model_name: str
+) -> tuple[nn.Module, dict[str, str]]:
+    model = prepare_qdq_model(
+        checkpoint_path, data_root, calibration_path, model_name=model_name
+    )
     layer_kinds = {
         name: "Conv2d" if isinstance(layer, _QDQConv2d) else "Linear"
         for name, layer in model.named_modules()
@@ -223,11 +223,13 @@ def prepare_alexnet_for_engine(
     return model, layer_kinds
 
 
-def prepare_alexnet_reference(checkpoint_path: str | Path, calibration: bytes) -> AlexNet:
+def prepare_reference(
+    checkpoint_path: str | Path, calibration: bytes, *, model_name: str
+) -> nn.Module:
     """Recreate the PyTorch Q/DQ model from the engine's saved calibration."""
     record = json.loads(calibration)
     if not isinstance(record, dict):
         raise ValueError("invalid calibration record")
     checkpoint = load_int8_checkpoint(checkpoint_path)
-    model = _load_calibration_model(checkpoint)
+    model = _load_calibration_model(checkpoint, model_name)
     return _apply_qdq(model, checkpoint, record.get("activation_scales"))

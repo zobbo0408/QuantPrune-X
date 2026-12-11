@@ -12,8 +12,7 @@ from checkpoints import sha256
 from data.cifar10 import TestPairs
 from evaluation import tensorrt_accuracy
 from evaluation.metrics import evaluate_model
-from quantization import tensorrt_alexnet
-from quantization.tensorrt_engine import EngineBundle
+from quantization.tensorrt_engine import EngineBundle, EngineSpec
 
 
 class RecordingModel(nn.Module):
@@ -35,6 +34,7 @@ class TensorRTAccuracyTest(unittest.TestCase):
         dataset = SimpleNamespace(data=images, targets=targets)
         reference = RecordingModel([0, 0, 1, 1, 0, 2])
         engine = RecordingModel([1, 0, 1, 0, 0, 0])
+        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
         calibration = b'{"activation_scales": {}}'
         bundle = EngineBundle(
             engine, {"calibration_sha256": "scales", "engine_sha256": "plan"}, calibration
@@ -53,18 +53,20 @@ class TensorRTAccuracyTest(unittest.TestCase):
                 patch.object(tensorrt_accuracy, "CIFAR10_TEST_SAMPLES", 3),
                 patch.object(tensorrt_accuracy, "load_engine_bundle", return_value=bundle) as load,
                 patch.object(
-                    tensorrt_accuracy, "prepare_alexnet_reference", return_value=reference
+                    tensorrt_accuracy, "prepare_reference", return_value=reference
                 ) as prepare,
                 patch.object(tensorrt_accuracy, "evaluate_model", side_effect=evaluate_on_cpu),
                 patch.object(torch.cuda, "current_device", return_value=0),
                 patch.object(reference, "to", return_value=reference),
             ):
-                report = tensorrt_accuracy.evaluate_alexnet(checkpoint, root, root, progress=False)
+                report = tensorrt_accuracy.evaluate_tensorrt(
+                    checkpoint, root, root, spec=spec, progress=False
+                )
             cifar.assert_called_once_with(root=root, train=False, download=False)
             load.assert_called_once_with(
-                root, spec=tensorrt_alexnet.ALEXNET_ENGINE, checkpoint_sha256=sha256(checkpoint)
+                root, spec=spec, checkpoint_sha256=sha256(checkpoint)
             )
-            prepare.assert_called_once_with(checkpoint, calibration)
+            prepare.assert_called_once_with(checkpoint, calibration, model_name=spec.model_name)
             self.assertEqual(report["provenance"]["checkpoint_sha256"], sha256(checkpoint))
 
         expected_inputs = []
@@ -72,6 +74,7 @@ class TensorRTAccuracyTest(unittest.TestCase):
             expected_inputs.extend((clean.unsqueeze(0), triggered.unsqueeze(0)))
         torch.testing.assert_close(reference.inputs, expected_inputs)
         torch.testing.assert_close(engine.inputs, expected_inputs)
+        self.assertEqual(report["model"], spec.model_name)
         self.assertEqual(set(report["results"]), {"pytorch_qdq", "tensorrt_int8"})
         for metrics in report["results"].values():
             self.assertEqual(metrics["clean_denominator"], 3)

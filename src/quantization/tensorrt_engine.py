@@ -90,6 +90,8 @@ def load_engine_bundle(
     metadata = json.loads((directory / "metadata.json").read_text())
     if not isinstance(metadata, dict):
         raise ValueError("invalid engine metadata")
+    if metadata.get("model") != spec.model_name:
+        raise ValueError(f"engine metadata does not match the {spec.model_name} model")
     if (
         checkpoint_sha256 is not None
         and metadata.get("checkpoint_sha256") != checkpoint_sha256

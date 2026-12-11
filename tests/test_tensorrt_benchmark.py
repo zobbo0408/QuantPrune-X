@@ -11,7 +11,7 @@ import torch
 from checkpoints import sha256
 from data.cifar10 import TestPairs
 from evaluation import tensorrt_benchmark
-from quantization.tensorrt_engine import EngineBundle
+from quantization.tensorrt_engine import EngineBundle, EngineSpec
 
 
 class RecordingModel(torch.nn.Identity):
@@ -32,6 +32,7 @@ class TensorRTBenchmarkTest(unittest.TestCase):
         dataset = SimpleNamespace(data=images, targets=targets)
         engine = RecordingModel()
         reference = RecordingModel()
+        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
         bundle = EngineBundle(
             engine, {"calibration_sha256": "scales", "engine_sha256": "plan"}, b"{}"
         )
@@ -51,7 +52,7 @@ class TensorRTBenchmarkTest(unittest.TestCase):
                 patch.object(tensorrt_benchmark, "CIFAR10_TEST_PAIRS", 2),
                 patch.object(tensorrt_benchmark, "WARMUP_REQUESTS", 0),
                 patch.object(tensorrt_benchmark, "load_engine_bundle", return_value=bundle),
-                patch.object(tensorrt_benchmark, "prepare_alexnet_reference", return_value=reference),
+                patch.object(tensorrt_benchmark, "prepare_reference", return_value=reference),
                 patch.object(tensorrt_benchmark, "_measure_model", side_effect=measure_on_cpu),
                 patch.object(torch.cuda, "is_available", return_value=True),
                 patch.object(torch.cuda, "current_device", return_value=0),
@@ -61,7 +62,7 @@ class TensorRTBenchmarkTest(unittest.TestCase):
                 patch.object(torch.cuda, "current_stream"),
                 patch.object(torch.cuda, "Event", return_value=event),
             ):
-                tensorrt_benchmark.benchmark_alexnet(checkpoint, root, root)
+                tensorrt_benchmark.benchmark_tensorrt(checkpoint, root, root, spec=spec)
 
         expected_inputs = []
         for clean, _, triggered, _ in TestPairs(images, targets):
@@ -89,6 +90,7 @@ class TensorRTBenchmarkTest(unittest.TestCase):
             "pytorch_qdq": {"clean_accuracy": 0.75, "asr_all": 0.50, "asr_non_target": 0.25},
             "tensorrt_int8": {"clean_accuracy": 0.50, "asr_all": 0.25, "asr_non_target": 0.50},
         }
+        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -106,21 +108,33 @@ class TensorRTBenchmarkTest(unittest.TestCase):
             }))
             bundle = EngineBundle(torch.nn.Identity(), provenance, b"{}")
             reference = torch.nn.Identity()
-            inputs = [torch.zeros(tensorrt_benchmark.ALEXNET_ENGINE.input_shape)]
+            inputs = [torch.zeros(spec.input_shape)]
             with (
-                patch.object(tensorrt_benchmark, "_load_inputs", return_value=inputs),
-                patch.object(tensorrt_benchmark, "load_engine_bundle", return_value=bundle),
-                patch.object(tensorrt_benchmark, "prepare_alexnet_reference", return_value=reference),
+                patch.object(
+                    tensorrt_benchmark, "_load_inputs", return_value=inputs
+                ) as load_inputs,
+                patch.object(tensorrt_benchmark, "load_engine_bundle", return_value=bundle) as load,
+                patch.object(
+                    tensorrt_benchmark, "prepare_reference", return_value=reference
+                ) as prepare,
                 patch.object(tensorrt_benchmark, "_free_memory_bytes", return_value=123),
                 patch.object(tensorrt_benchmark, "_measure_model", side_effect=[tensorrt, pytorch]),
                 patch.object(torch.cuda, "is_available", return_value=True),
                 patch.object(torch.cuda, "current_device", return_value=0),
                 patch.object(torch.cuda, "empty_cache"),
             ):
-                report = tensorrt_benchmark.benchmark_alexnet(
-                    checkpoint, root, root, accuracy_report=accuracy
+                report = tensorrt_benchmark.benchmark_tensorrt(
+                    checkpoint, root, root, spec=spec, accuracy_report=accuracy
                 )
+            load_inputs.assert_called_once_with(root, batch_size=spec.input_shape[0])
+            load.assert_called_once_with(
+                root, spec=spec, checkpoint_sha256=provenance["checkpoint_sha256"]
+            )
+            prepare.assert_called_once_with(
+                checkpoint, bundle.calibration, model_name=spec.model_name
+            )
 
+        self.assertEqual(report["model"], spec.model_name)
         self.assertEqual(report["results"], {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt})
         self.assertIsNone(report["tensorrt_compile_ms"])
         self.assertEqual(report["tensorrt_vs_pytorch_qdq_latency_change_percent"], {

@@ -18,7 +18,7 @@ TEST_ENGINE = EngineSpec(
 
 
 class TensorRTEngineLoadTest(unittest.TestCase):
-    def test_load_requires_matching_environment(self):
+    def test_load_requires_matching_model_and_environment(self):
         environment = {"compute_capability": [8, 6]}
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -27,6 +27,7 @@ class TensorRTEngineLoadTest(unittest.TestCase):
             engine = directory / "example.engine"
             engine.write_bytes(b"engine")
             metadata = {
+                "model": TEST_ENGINE.model_name,
                 "environment": environment,
                 "calibration_sha256": sha256(calibration),
                 "engine_sha256": sha256(engine),
@@ -44,10 +45,14 @@ class TensorRTEngineLoadTest(unittest.TestCase):
                     deserialize.return_value,
                 )
                 deserialize.assert_called_once_with(b"engine", TEST_ENGINE)
-                metadata["environment"] = {"compute_capability": [7, 5]}
-                metadata_path.write_text(json.dumps(metadata))
-                with self.assertRaisesRegex(ValueError, "engine environment changed"):
-                    tensorrt_engine.load_engine(directory, spec=TEST_ENGINE)
+                for field, mismatch, error in (
+                    ("model", "other", "engine metadata does not match"),
+                    ("environment", {"compute_capability": [7, 5]}, "engine environment changed"),
+                ):
+                    with self.subTest(field=field):
+                        metadata_path.write_text(json.dumps({**metadata, field: mismatch}))
+                        with self.assertRaisesRegex(ValueError, error):
+                            tensorrt_engine.load_engine(directory, spec=TEST_ENGINE)
                 deserialize.assert_called_once()
 
 
