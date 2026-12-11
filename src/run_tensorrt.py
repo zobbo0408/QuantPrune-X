@@ -1,7 +1,6 @@
 """Build, run, evaluate, or benchmark a fixed-shape TensorRT INT8 engine."""
 
 import argparse
-from functools import partial
 import json
 from pathlib import Path
 import tempfile
@@ -13,17 +12,10 @@ from torchvision import transforms
 from data.cifar10 import MEAN, STD
 from evaluation.tensorrt_accuracy import evaluate_tensorrt
 from evaluation.tensorrt_benchmark import benchmark_tensorrt
+from models.registry import MODEL_NAMES
 from quantization.tensorrt_engine import ARTIFACT_ROOT, EngineSpec, build_engine, load_engine
-from quantization.tensorrt_model import prepare_model_for_engine
 
-ENGINE_SPECS = {
-    "alexnet": EngineSpec(
-        model_name="alexnet",
-        input_name="x",
-        input_shape=(1, 3, 32, 32),
-        output_shape=(1, 10),
-    ),
-}
+CIFAR10_ENGINE_SPEC = EngineSpec(input_name="x", input_shape=(1, 3, 32, 32), output_shape=(1, 10))
 
 
 def image_input(path: Path) -> torch.Tensor:
@@ -35,9 +27,11 @@ def image_input(path: Path) -> torch.Tensor:
 
 
 @torch.inference_mode()
-def run(directory: Path, image: Path, *, spec: EngineSpec) -> dict:
+def run(
+    directory: Path, image: Path, *, spec: EngineSpec, expected_model: str | None = None
+) -> dict:
     inputs = image_input(image)
-    engine = load_engine(directory, spec=spec)
+    engine = load_engine(directory, spec=spec, expected_model=expected_model)
     logits = engine(inputs.cuda()).cpu()[0]
     return {"prediction": logits.argmax().item(), "logits": logits.tolist()}
 
@@ -59,6 +53,9 @@ def main(argv=None) -> None:
     )
     build.add_argument("--checkpoint", type=Path, required=True)
     build.add_argument("--data-dir", type=Path, required=True)
+    build.add_argument(
+        "--model", choices=MODEL_NAMES, help="verify the checkpoint model or supply a missing name"
+    )
     build.add_argument(
         "--output", type=Path, required=True, help="new directory under artifacts/tensorrt"
     )
@@ -82,10 +79,10 @@ def main(argv=None) -> None:
     benchmark.add_argument(
         "--accuracy-report", type=Path, help="evaluate report for the same checkpoint and engine"
     )
-    for command in (build, inference, evaluation, benchmark):
-        command.add_argument("--model", choices=ENGINE_SPECS, required=True)
+    for command in (inference, evaluation, benchmark):
+        command.add_argument("--model", choices=MODEL_NAMES, help="verify the engine model name")
     args = parser.parse_args(argv)
-    spec = ENGINE_SPECS[args.model]
+    spec = CIFAR10_ENGINE_SPEC
 
     try:
         if args.command == "build":
@@ -94,10 +91,10 @@ def main(argv=None) -> None:
                 args.data_dir,
                 args.output,
                 spec=spec,
-                prepare_model=partial(prepare_model_for_engine, model_name=spec.model_name),
+                expected_model=args.model,
             )
         elif args.command == "run":
-            result = run(args.engine_dir, args.image, spec=spec)
+            result = run(args.engine_dir, args.image, spec=spec, expected_model=args.model)
             _save_json(args.output, result)
         else:
             if args.output.exists() or args.output.is_symlink():
@@ -107,10 +104,14 @@ def main(argv=None) -> None:
                     raise ValueError(f"benchmark output must be under {ARTIFACT_ROOT}")
                 report = benchmark_tensorrt(
                     args.checkpoint, args.engine_dir, args.data_dir, spec=spec,
+                    expected_model=args.model,
                     accuracy_report=args.accuracy_report,
                 )
             else:
-                report = evaluate_tensorrt(args.checkpoint, args.engine_dir, args.data_dir, spec=spec)
+                report = evaluate_tensorrt(
+                    args.checkpoint, args.engine_dir, args.data_dir, spec=spec,
+                    expected_model=args.model,
+                )
             args.output.parent.mkdir(parents=True, exist_ok=True)
             _save_json(args.output, report)
     except (ImportError, OSError, ValueError, RuntimeError, AssertionError) as error:

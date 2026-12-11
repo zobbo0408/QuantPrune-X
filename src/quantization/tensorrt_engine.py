@@ -1,6 +1,5 @@
 """Build and reload standalone TensorRT engines for calibrated models."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -13,14 +12,15 @@ from time import perf_counter
 import torch
 
 from checkpoints import ROOT, sha256
+from models.registry import MODEL_NAMES
+
+from .tensorrt_model import prepare_model_for_engine
 
 ARTIFACT_ROOT = ROOT / "artifacts/tensorrt"
-PrepareModel = Callable[[Path, Path, Path], tuple[torch.nn.Module, dict[str, str]]]
 
 
 @dataclass(frozen=True)
 class EngineSpec:
-    model_name: str
     input_name: str
     input_shape: tuple[int, ...]
     output_shape: tuple[int, ...]
@@ -83,15 +83,22 @@ def _deserialize(plan: bytes, spec: EngineSpec):
 
 
 def load_engine_bundle(
-    directory: Path, *, spec: EngineSpec, checkpoint_sha256: str | None = None
+    directory: Path,
+    *,
+    spec: EngineSpec,
+    checkpoint_sha256: str | None = None,
+    expected_model: str | None = None,
 ) -> EngineBundle:
     """Return the engine and the calibration bytes verified against its metadata."""
     _require_cuda()
     metadata = json.loads((directory / "metadata.json").read_text())
     if not isinstance(metadata, dict):
         raise ValueError("invalid engine metadata")
-    if metadata.get("model") != spec.model_name:
-        raise ValueError(f"engine metadata does not match the {spec.model_name} model")
+    model_name = metadata.get("model")
+    if not isinstance(model_name, str) or model_name not in MODEL_NAMES:
+        raise ValueError(f"unsupported model in engine metadata: {model_name!r}")
+    if expected_model is not None and model_name != expected_model:
+        raise ValueError(f"engine metadata does not match the {expected_model} model")
     if (
         checkpoint_sha256 is not None
         and metadata.get("checkpoint_sha256") != checkpoint_sha256
@@ -102,15 +109,15 @@ def load_engine_bundle(
     calibration = (directory / "calibration.json").read_bytes()
     if metadata.get("calibration_sha256") != hashlib.sha256(calibration).hexdigest():
         raise ValueError("calibration SHA-256 mismatch")
-    plan = (directory / f"{spec.model_name}.engine").read_bytes()
+    plan = (directory / f"{model_name}.engine").read_bytes()
     if metadata.get("engine_sha256") != hashlib.sha256(plan).hexdigest():
         raise ValueError("engine SHA-256 mismatch")
     return EngineBundle(_deserialize(plan, spec), metadata, calibration)
 
 
-def load_engine(directory: Path, *, spec: EngineSpec):
+def load_engine(directory: Path, *, spec: EngineSpec, expected_model: str | None = None):
     """Verify the local bundle and return its CUDA TensorRT module."""
-    return load_engine_bundle(directory, spec=spec).module
+    return load_engine_bundle(directory, spec=spec, expected_model=expected_model).module
 
 
 def _is_affine_kernel(layer: dict, kind: str) -> bool:
@@ -176,13 +183,15 @@ def _build_bundle(
     data_dir: Path,
     directory: Path,
     spec: EngineSpec,
-    prepare_model: PrepareModel,
+    expected_model: str | None,
 ) -> dict:
     from .tensorrt_compile import compile_int8_engine
 
     checkpoint_hash = sha256(checkpoint)
     calibration = directory / "calibration.json"
-    model, layer_kinds = prepare_model(checkpoint, data_dir, calibration)
+    model_name, model, layer_kinds = prepare_model_for_engine(
+        checkpoint, data_dir, calibration, expected_model=expected_model
+    )
     if sha256(checkpoint) != checkpoint_hash:
         raise ValueError("checkpoint changed during calibration")
     if not layer_kinds:
@@ -202,9 +211,9 @@ def _build_bundle(
     _require_int8_layers(layers)
     before = in_memory(example).cpu()
     del in_memory
-    (directory / f"{spec.model_name}.engine").write_bytes(plan)
+    (directory / f"{model_name}.engine").write_bytes(plan)
     _write_json(directory / "metadata.json", {
-        "model": spec.model_name,
+        "model": model_name,
         "input_shape": spec.input_shape,
         "input_dtype": "float32",
         "checkpoint_sha256": checkpoint_hash,
@@ -214,7 +223,7 @@ def _build_bundle(
         "environment": _environment(),
     })
 
-    reloaded = load_engine(directory, spec=spec)
+    reloaded = load_engine(directory, spec=spec, expected_model=model_name)
     after = reloaded(example).cpu()
     torch.testing.assert_close(before, after, atol=0, rtol=0)
     report = {
@@ -233,7 +242,7 @@ def build_engine(
     output: Path,
     *,
     spec: EngineSpec,
-    prepare_model: PrepareModel,
+    expected_model: str | None = None,
 ) -> dict:
     """Publish a bundle after checking INT8 kernels and matching reloaded output."""
     _require_cuda()
@@ -247,6 +256,6 @@ def build_engine(
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         bundle = Path(temporary) / "bundle"
         bundle.mkdir()
-        report = _build_bundle(checkpoint, data_dir, bundle, spec, prepare_model)
+        report = _build_bundle(checkpoint, data_dir, bundle, spec, expected_model)
         bundle.rename(output)
     return report

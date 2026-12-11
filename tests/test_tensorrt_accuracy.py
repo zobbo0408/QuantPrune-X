@@ -34,10 +34,13 @@ class TensorRTAccuracyTest(unittest.TestCase):
         dataset = SimpleNamespace(data=images, targets=targets)
         reference = RecordingModel([0, 0, 1, 1, 0, 2])
         engine = RecordingModel([1, 0, 1, 0, 0, 0])
-        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
+        spec = EngineSpec("x", (1, 3, 32, 32), (1, 10))
+        model_name = "resnet18"
         calibration = b'{"activation_scales": {}}'
         bundle = EngineBundle(
-            engine, {"calibration_sha256": "scales", "engine_sha256": "plan"}, calibration
+            engine,
+            {"model": model_name, "calibration_sha256": "scales", "engine_sha256": "plan"},
+            calibration,
         )
 
         def evaluate_on_cpu(model, loader, device, *, progress):
@@ -64,9 +67,9 @@ class TensorRTAccuracyTest(unittest.TestCase):
                 )
             cifar.assert_called_once_with(root=root, train=False, download=False)
             load.assert_called_once_with(
-                root, spec=spec, checkpoint_sha256=sha256(checkpoint)
+                root, spec=spec, checkpoint_sha256=sha256(checkpoint), expected_model=None
             )
-            prepare.assert_called_once_with(checkpoint, calibration, model_name=spec.model_name)
+            prepare.assert_called_once_with(checkpoint, calibration, model_name=model_name)
             self.assertEqual(report["provenance"]["checkpoint_sha256"], sha256(checkpoint))
 
         expected_inputs = []
@@ -74,7 +77,7 @@ class TensorRTAccuracyTest(unittest.TestCase):
             expected_inputs.extend((clean.unsqueeze(0), triggered.unsqueeze(0)))
         torch.testing.assert_close(reference.inputs, expected_inputs)
         torch.testing.assert_close(engine.inputs, expected_inputs)
-        self.assertEqual(report["model"], spec.model_name)
+        self.assertEqual(report["model"], model_name)
         self.assertEqual(set(report["results"]), {"pytorch_qdq", "tensorrt_int8"})
         for metrics in report["results"].values():
             self.assertEqual(metrics["clean_denominator"], 3)

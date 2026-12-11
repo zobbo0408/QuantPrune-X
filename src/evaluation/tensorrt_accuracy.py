@@ -24,12 +24,19 @@ def accuracy_differences_pp(results: dict) -> dict:
 
 
 def evaluate_tensorrt(
-    checkpoint: Path, engine_dir: Path, data_dir: Path, *, spec: EngineSpec, progress: bool = True
+    checkpoint: Path,
+    engine_dir: Path,
+    data_dir: Path,
+    *,
+    spec: EngineSpec,
+    expected_model: str | None = None,
+    progress: bool = True,
 ) -> dict:
     checkpoint_hash = sha256(checkpoint)
     bundle = load_engine_bundle(
-        engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash
+        engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash, expected_model=expected_model
     )
+    model_name = bundle.metadata["model"]
     batch_size = spec.input_shape[0]
     loader = test_loader(data_dir, batch_size=batch_size, target=TARGET_CLASS)
     if len(loader.dataset) != CIFAR10_TEST_SAMPLES:
@@ -37,7 +44,7 @@ def evaluate_tensorrt(
             f"evaluation requires all {CIFAR10_TEST_SAMPLES} CIFAR-10 test samples"
         )
 
-    reference = prepare_reference(checkpoint, bundle.calibration, model_name=spec.model_name)
+    reference = prepare_reference(checkpoint, bundle.calibration, model_name=model_name)
     if sha256(checkpoint) != checkpoint_hash:
         raise ValueError("checkpoint changed while loading the PyTorch reference")
 
@@ -50,7 +57,7 @@ def evaluate_tensorrt(
     results = {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt}
 
     return {
-        "model": spec.model_name,
+        "model": model_name,
         "dataset": "cifar10-test",
         "conditions": {
             "batch_size": batch_size,

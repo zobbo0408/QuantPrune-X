@@ -32,9 +32,9 @@ class TensorRTBenchmarkTest(unittest.TestCase):
         dataset = SimpleNamespace(data=images, targets=targets)
         engine = RecordingModel()
         reference = RecordingModel()
-        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
+        spec = EngineSpec("x", (1, 3, 32, 32), (1, 10))
         bundle = EngineBundle(
-            engine, {"calibration_sha256": "scales", "engine_sha256": "plan"}, b"{}"
+            engine, {"model": "vgg16", "calibration_sha256": "scales", "engine_sha256": "plan"}, b"{}"
         )
         event = Mock()
         event.elapsed_time.return_value = 1.0
@@ -90,7 +90,8 @@ class TensorRTBenchmarkTest(unittest.TestCase):
             "pytorch_qdq": {"clean_accuracy": 0.75, "asr_all": 0.50, "asr_non_target": 0.25},
             "tensorrt_int8": {"clean_accuracy": 0.50, "asr_all": 0.25, "asr_non_target": 0.50},
         }
-        spec = EngineSpec("example", "x", (1, 3, 32, 32), (1, 10))
+        spec = EngineSpec("x", (1, 3, 32, 32), (1, 10))
+        model_name = "mobilenetv2"
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -106,7 +107,7 @@ class TensorRTBenchmarkTest(unittest.TestCase):
                 "provenance": provenance,
                 "results": accuracy_results,
             }))
-            bundle = EngineBundle(torch.nn.Identity(), provenance, b"{}")
+            bundle = EngineBundle(torch.nn.Identity(), {"model": model_name, **provenance}, b"{}")
             reference = torch.nn.Identity()
             inputs = [torch.zeros(spec.input_shape)]
             with (
@@ -128,13 +129,13 @@ class TensorRTBenchmarkTest(unittest.TestCase):
                 )
             load_inputs.assert_called_once_with(root, batch_size=spec.input_shape[0])
             load.assert_called_once_with(
-                root, spec=spec, checkpoint_sha256=provenance["checkpoint_sha256"]
+                root, spec=spec, checkpoint_sha256=provenance["checkpoint_sha256"], expected_model=None
             )
             prepare.assert_called_once_with(
-                checkpoint, bundle.calibration, model_name=spec.model_name
+                checkpoint, bundle.calibration, model_name=model_name
             )
 
-        self.assertEqual(report["model"], spec.model_name)
+        self.assertEqual(report["model"], model_name)
         self.assertEqual(report["results"], {"pytorch_qdq": pytorch, "tensorrt_int8": tensorrt})
         self.assertIsNone(report["tensorrt_compile_ms"])
         self.assertEqual(report["tensorrt_vs_pytorch_qdq_latency_change_percent"], {

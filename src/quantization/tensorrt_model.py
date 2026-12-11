@@ -14,7 +14,7 @@ from torchvision import transforms
 from torchvision.datasets import CIFAR10
 
 from data.cifar10 import MEAN, STD
-from models.registry import create_model
+from models.registry import MODEL_NAMES, create_model
 
 from .checkpoint_export import Int8Checkpoint, Int8Weight, load_int8_checkpoint
 from .tensorrt_qdq import INT8_MAX, INT8_MIN, int8_qdq_inputs
@@ -28,7 +28,8 @@ class _QDQAffine(nn.Module):
     def __init__(self, layer: nn.Module, weight: Int8Weight, activation_scale: float):
         super().__init__()
         self.register_buffer("weight_codes", weight.codes)
-        self.register_buffer("bias", layer.bias.detach())
+        bias = layer.bias
+        self.register_buffer("bias", bias.detach() if bias is not None else None)
         self.weight_scale = weight.scale
         self.activation_scale = activation_scale
 
@@ -59,10 +60,18 @@ class _QDQLinear(_QDQAffine):
         return F.linear(x, weight, self.bias)
 
 
-def _load_calibration_model(checkpoint: Int8Checkpoint, model_name: str) -> nn.Module:
-    if checkpoint.quantization.get("model", model_name) != model_name:
-        raise ValueError(f"expected a CIFAR-10 {model_name} checkpoint")
+def _checkpoint_model_name(checkpoint: Int8Checkpoint, expected_model: str | None) -> str:
+    if "model" not in checkpoint.quantization and expected_model is None:
+        raise ValueError("checkpoint has no model name; specify --model")
+    model_name = checkpoint.quantization.get("model", expected_model)
+    if not isinstance(model_name, str) or model_name not in MODEL_NAMES:
+        raise ValueError(f"unsupported checkpoint model: {model_name!r}")
+    if expected_model is not None and model_name != expected_model:
+        raise ValueError(f"expected a CIFAR-10 {expected_model} checkpoint")
+    return model_name
 
+
+def _load_calibration_model(checkpoint: Int8Checkpoint, model_name: str) -> nn.Module:
     with torch.device("meta"):
         model = create_model(model_name).float()
     expected_weights = {
@@ -191,36 +200,28 @@ def _apply_qdq(model: nn.Module, checkpoint: Int8Checkpoint, scales: object) -> 
     return model.eval()
 
 
-def prepare_qdq_model(
-    checkpoint_path: str | Path,
-    data_root: str | Path,
-    calibration_path: str | Path,
+def prepare_model_for_engine(
+    checkpoint_path: Path,
+    data_root: Path,
+    calibration_path: Path,
     *,
-    model_name: str,
-) -> nn.Module:
-    """Calibrate on clean CIFAR-10 training images and return an exportable CPU model."""
+    expected_model: str | None = None,
+) -> tuple[str, nn.Module, dict[str, str]]:
+    """Resolve the checkpoint model and calibrate it on clean CIFAR-10 images."""
     checkpoint = load_int8_checkpoint(checkpoint_path)
+    model_name = _checkpoint_model_name(checkpoint, expected_model)
     model = _load_calibration_model(checkpoint, model_name)
     loader, indices = _calibration_loader(data_root)
     scales = _calibrate_activations(model, loader)
 
     model = _apply_qdq(model, checkpoint, scales)
-    _save_calibration(Path(calibration_path), indices, scales)
-    return model
-
-
-def prepare_model_for_engine(
-    checkpoint_path: Path, data_root: Path, calibration_path: Path, *, model_name: str
-) -> tuple[nn.Module, dict[str, str]]:
-    model = prepare_qdq_model(
-        checkpoint_path, data_root, calibration_path, model_name=model_name
-    )
+    _save_calibration(calibration_path, indices, scales)
     layer_kinds = {
         name: "Conv2d" if isinstance(layer, _QDQConv2d) else "Linear"
         for name, layer in model.named_modules()
         if isinstance(layer, (_QDQConv2d, _QDQLinear))
     }
-    return model, layer_kinds
+    return model_name, model, layer_kinds
 
 
 def prepare_reference(
@@ -231,5 +232,6 @@ def prepare_reference(
     if not isinstance(record, dict):
         raise ValueError("invalid calibration record")
     checkpoint = load_int8_checkpoint(checkpoint_path)
+    model_name = _checkpoint_model_name(checkpoint, model_name)
     model = _load_calibration_model(checkpoint, model_name)
     return _apply_qdq(model, checkpoint, record.get("activation_scales"))

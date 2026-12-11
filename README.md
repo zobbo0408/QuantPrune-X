@@ -49,19 +49,17 @@ PYTHONPATH=src uv run --locked python -B -m unittest discover -s tests -v
 
 ### INT 추론
 
-공통 CLI에서 `--model`로 모델을 지정합니다. 아래 예시는 AlexNet의 v2 sparse INT8 체크포인트와 CIFAR-10 학습 데이터로 TensorRT 엔진을 빌드하고, 32×32 이미지 한 장을 분류합니다.
+`build`는 체크포인트에서 모델명을 읽고, `run`·`evaluate`·`benchmark`는 엔진 번들에서 모델명을 읽습니다. 모델명이 빠진 체크포인트를 빌드할 때는 `--model alexnet`처럼 지정합니다. 아래 예시는 AlexNet의 v2 sparse INT8 체크포인트와 CIFAR-10 학습 데이터로 TensorRT 엔진을 빌드하고, 32×32 이미지 한 장을 분류합니다.
 
 ```bash
 mkdir -p artifacts/tensorrt
 uv run --locked --extra tensorrt python src/run_tensorrt.py build \
-  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --data-dir datasets/cifar10 \
   --output artifacts/tensorrt/alexnet-int8 \
   > artifacts/tensorrt/alexnet-int8-build.log 2>&1
 
 uv run --locked --extra tensorrt python src/run_tensorrt.py run \
-  --model alexnet \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --image path/to/cifar10-32x32.png \
   --output artifacts/tensorrt/prediction.json \
@@ -72,7 +70,6 @@ uv run --locked --extra tensorrt python src/run_tensorrt.py run \
 
 ```bash
 uv run --locked --extra tensorrt python src/run_tensorrt.py evaluate \
-  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --data-dir datasets/cifar10 \
@@ -84,7 +81,6 @@ uv run --locked --extra tensorrt python src/run_tensorrt.py evaluate \
 
 ```bash
 uv run --locked --extra tensorrt python src/run_tensorrt.py benchmark \
-  --model alexnet \
   --checkpoint path/to/alexnet-sparse-int8.pt \
   --engine-dir artifacts/tensorrt/alexnet-int8 \
   --data-dir datasets/cifar10 \

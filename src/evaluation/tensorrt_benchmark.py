@@ -124,6 +124,7 @@ def benchmark_tensorrt(
     data_dir: Path,
     *,
     spec: EngineSpec,
+    expected_model: str | None = None,
     accuracy_report: Path | None = None,
 ) -> dict:
     if not torch.cuda.is_available():
@@ -136,8 +137,9 @@ def benchmark_tensorrt(
     with tf32_disabled():
         free_before = _free_memory_bytes(device)
         bundle = load_engine_bundle(
-            engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash
+            engine_dir, spec=spec, checkpoint_sha256=checkpoint_hash, expected_model=expected_model
         )
+        model_name = bundle.metadata["model"]
         provenance = {
             "checkpoint_sha256": checkpoint_hash,
             "calibration_sha256": bundle.metadata["calibration_sha256"],
@@ -152,13 +154,13 @@ def benchmark_tensorrt(
         del bundle
         torch.cuda.empty_cache()
         free_before = _free_memory_bytes(device)
-        reference = prepare_reference(checkpoint, calibration, model_name=spec.model_name)
+        reference = prepare_reference(checkpoint, calibration, model_name=model_name)
         if sha256(checkpoint) != checkpoint_hash:
             raise ValueError("checkpoint changed while loading the PyTorch reference")
         pytorch = _measure_model(reference.to(device), inputs, device, free_before=free_before)
 
     return {
-        "model": spec.model_name,
+        "model": model_name,
         "dataset": "cifar10-test",
         "conditions": {
             "batch_size": batch_size,
